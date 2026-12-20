@@ -1,0 +1,32 @@
+[package]
+name="mystic"
+version="0.1.0"
+edition="2021"
+description="Experimental browserless desktop renderer for bundled React, Vue and JavaScript apps"
+license="MIT OR Apache-2.0"
+repository="https://github.com/Phantom-Con-Artist/mystic"
+readme="README.md"
+keywords=["gui","desktop","renderer","quickjs","react"]
+categories=["gui","rendering"]
+publish=false
+[dependencies]
+rquickjs="0.11"
+tiny-skia="0.12"
+taffy="0.7"
+cosmic-text={version="0.12",default-features=false,features=["std","swash"]}
+winit="0.30"
+softbuffer={version="0.4",default-features=false,features=["x11","x11-dlopen","wayland","wayland-dlopen"]}
+csscolorparser="0.7"
+accesskit={version="0.21",optional=true}
+accesskit_winit={version="0.29",optional=true}
+unicode-segmentation="1"
+arboard={version="3",default-features=false,features=["wayland-data-control"]}
+resvg={version="0.50",default-features=false}
+[profile.release]
+strip=true
+opt-level="s"
+
+[features]
+default=["accessibility"]
+accessibility=["dep:accesskit_winit","dep:accesskit"]
+system-fonts=[]

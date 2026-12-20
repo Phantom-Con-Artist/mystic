@@ -1,0 +1,54 @@
+:root {
+  --ink: #193b33;
+  --space: 1rem;
+}
+#app > main {
+  padding: 36px;
+  gap: var(--space);
+}
+main header {
+  color: #187152;
+  font-size: 15px;
+}
+.title {
+  font-size: 2rem;
+}
+.stats {
+  padding: 24px;
+  background: var(--ink);
+  border-radius: 18px;
+  color: white;
+  gap: 4px;
+}
+.stats > div:first-child {
+  color: #b2deca;
+}
+.stats .count {
+  font-size: 3rem;
+}
+.actions {
+  display: flex;
+  gap: 12px;
+}
+button {
+  padding: 16px;
+  background: #e1e7df;
+  border-radius: 12px;
+}
+button.primary {
+  background: #b5ee88;
+}
+button:hover {
+  background: #c2decc;
+}
+button.primary:hover {
+  background: #a3dc76;
+}
+@media (max-width: 420px) {
+  #app > main {
+    padding: 16px;
+  }
+  .actions {
+    flex-direction: column;
+  }
+}

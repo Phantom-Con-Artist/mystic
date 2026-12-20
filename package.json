@@ -1,0 +1,33 @@
+{
+  "name": "mystic",
+  "private": true,
+  "description": "Build tooling and examples for Mystic, a browserless desktop renderer",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Phantom-Con-Artist/mystic.git"
+  },
+  "type": "module",
+  "dependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^7.3.8",
+    "vue": "^3.5.48"
+  },
+  "scripts": {
+    "build": "node build.mjs && cargo build --release",
+    "vue": "node build.mjs examples/vue.ts && cargo build --release",
+    "start": "cargo run --release",
+    "test": "node test.mjs",
+    "gallery": "node build.mjs examples/gallery.tsx && cargo build --release",
+    "studio": "node build.mjs examples/studio.tsx && cargo build --release",
+    "test:studio": "npm run studio && node studio.test.mjs"
+  },
+  "devDependencies": {
+    "postcss": "^8.5.35",
+    "postcss-selector-parser": "^7.2.1",
+    "prettier": "^3.10.3",
+    "sharp": "^0.35.6"
+  }
+}
