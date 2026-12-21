@@ -8,8 +8,13 @@ pub fn render(id: usize, bytes: &[u8], w: u32, h: u32) -> Option<Pixmap> {
         return None;
     }
     TREES.with_borrow_mut(|trees| {
+        if trees.len() >= 128 && !trees.contains_key(&id) {
+            trees.clear();
+        }
         if let std::collections::hash_map::Entry::Vacant(e) = trees.entry(id) {
-            e.insert(usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?);
+            let mut options = usvg::Options::default();
+            options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+            e.insert(usvg::Tree::from_data(bytes, &options).ok()?);
         }
         let tree = trees.get(&id)?;
         let scale = Transform::from_scale(

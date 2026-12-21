@@ -1,19 +1,189 @@
+use crate::paint::{Clip, Clips, Corners};
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, Wrap};
 use std::collections::HashMap;
+use std::rc::Rc;
 pub type Props = HashMap<String, String>;
 use taffy::prelude::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+struct Face {
+    bold: bool,
+    italic: bool,
+}
+impl Face {
+    fn new(weight: &str, style: &str) -> Self {
+        Self {
+            bold: matches!(weight, "bold" | "bolder") || number(weight).is_some_and(|v| v >= 600.),
+            italic: matches!(style, "italic" | "oblique"),
+        }
+    }
+    fn attrs(self) -> Attrs<'static> {
+        Attrs::new()
+            .family(cosmic_text::Family::Name("Noto Sans"))
+            .weight(if self.bold {
+                cosmic_text::Weight::BOLD
+            } else {
+                cosmic_text::Weight::NORMAL
+            })
+            .style(if self.italic {
+                cosmic_text::Style::Italic
+            } else {
+                cosmic_text::Style::Normal
+            })
+    }
+}
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Typography {
+    line: Option<f32>,
+    absolute_line: bool,
+    nowrap: bool,
+    face: Face,
+    pub decoration: String,
+    pub spacing: f32,
+    break_all: bool,
+    ellipsis: bool,
+    runs: Vec<(String, f32, cosmic_text::Color, Face)>,
+}
+impl Typography {
+    pub fn canvas(font: &str) -> Self {
+        let mut fmt = Self::default();
+        for token in font.split_whitespace() {
+            let face = Face::new(token, token);
+            fmt.face.bold |= face.bold;
+            fmt.face.italic |= face.italic;
+        }
+        fmt
+    }
+    fn from_props(p: &Props, size: f32) -> Self {
+        let prop = |k: &str| p.get(k).map(String::as_str).unwrap_or("");
+        let mut runs = Vec::new();
+        while let Some(text) = p.get(&format!("run{}", runs.len())) {
+            let i = runs.len();
+            let ratio = p
+                .get(&format!("size{i}"))
+                .and_then(|v| number(v))
+                .unwrap_or(size)
+                / size;
+            let [r, g, b, a] = p
+                .get(&format!("ink{i}"))
+                .and_then(|v| v.parse::<csscolorparser::Color>().ok())
+                .map(|c| c.to_rgba8())
+                .unwrap_or([0, 0, 0, 255]);
+            runs.push((
+                text.clone(),
+                ratio,
+                cosmic_text::Color::rgba(r, g, b, a),
+                Face::new(prop(&format!("weight{i}")), prop(&format!("slant{i}"))),
+            ));
+        }
+        let line = p
+            .get("lineHeight")
+            .and_then(|s| {
+                if let Some(v) = s.strip_suffix("px") {
+                    number(v).map(|v| v / size)
+                } else if let Some(v) = s.strip_suffix('%') {
+                    number(v).map(|v| v / 100.)
+                } else {
+                    number(s)
+                }
+            })
+            .map(|v| v.clamp(0.1, 16.));
+        Self {
+            line,
+            face: Face::new(prop("fontWeight"), prop("fontStyle")),
+            decoration: prop("textDecoration").to_owned(),
+            spacing: number(prop("letterSpacing")).unwrap_or(0.) / size,
+            break_all: prop("wordBreak") == "break-all",
+            ellipsis: prop("textOverflow") == "ellipsis",
+            absolute_line: p.get("lineHeight").is_some_and(|s| s.ends_with("px")),
+            nowrap: matches!(
+                p.get("whiteSpace").map(String::as_str),
+                Some("nowrap" | "pre")
+            ),
+            runs,
+        }
+    }
+    pub fn layout(
+        &self,
+        fonts: &mut FontSystem,
+        text: &str,
+        size: f32,
+        width: Option<f32>,
+    ) -> Buffer {
+        let metrics = Metrics::relative(size, self.line.unwrap_or(1.5));
+        let mut b = Buffer::new(fonts, metrics);
+        b.set_size(fonts, width, None);
+        b.set_wrap(
+            fonts,
+            if self.nowrap {
+                Wrap::None
+            } else if self.break_all {
+                Wrap::Glyph
+            } else {
+                Wrap::WordOrGlyph
+            },
+        );
+        let base = self.face.attrs();
+        if self.runs.is_empty() {
+            b.set_text(fonts, text, base, Shaping::Advanced);
+            if self.nowrap && self.ellipsis {
+                if let Some(width) = width {
+                    let too_long = |b: &Buffer| {
+                        b.layout_runs().next().is_some_and(|run| {
+                            run.line_w + run.glyphs.len() as f32 * self.spacing * size > width
+                        })
+                    };
+                    if too_long(&b) {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        let ends: Vec<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+                        let (mut lo, mut hi) = (0, ends.len());
+                        while lo + 1 < hi {
+                            let mid = (lo + hi) / 2;
+                            b.set_text(
+                                fonts,
+                                &format!("{}…", &text[..ends[mid]]),
+                                base,
+                                Shaping::Advanced,
+                            );
+                            if too_long(&b) {
+                                hi = mid
+                            } else {
+                                lo = mid
+                            }
+                        }
+                        if !ends.is_empty() {
+                            b.set_text(
+                                fonts,
+                                &format!("{}…", &text[..ends[lo]]),
+                                base,
+                                Shaping::Advanced,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            b.set_rich_text(
+                fonts,
+                self.runs.iter().map(|(t, ratio, color, face)| {
+                    (
+                        t.as_str(),
+                        face.attrs().color(*color).metrics(if self.absolute_line {
+                            Metrics::new(size * ratio, metrics.line_height)
+                        } else {
+                            Metrics::relative(size * ratio, self.line.unwrap_or(1.5))
+                        }),
+                    )
+                }),
+                base,
+                Shaping::Advanced,
+            );
+        }
+        b
+    }
+}
 pub fn shape(fonts: &mut FontSystem, text: &str, size: f32, width: Option<f32>) -> Buffer {
-    let mut b = Buffer::new(fonts, Metrics::relative(size, 1.5));
-    b.set_size(fonts, width, None);
-    b.set_wrap(fonts, Wrap::WordOrGlyph);
-    b.set_text(
-        fonts,
-        text,
-        Attrs::new().family(cosmic_text::Family::Name("Noto Sans")),
-        Shaping::Advanced,
-    );
-    b
+    Typography::default().layout(fonts, text, size, width)
 }
 fn number(v: &str) -> Option<f32> {
     v.trim_end_matches("px")
@@ -41,17 +211,32 @@ fn style(props: &Props) -> Style {
         || (get("display") == "flex" && get("flexDirection").is_empty());
     let expand = get("rowChild") == "1" && get("width").is_empty() && get("flexGrow").is_empty();
     let px = |k: &str| number(get(k)).unwrap_or(0.);
+    let spacing = |key| match dim(get(key)) {
+        Dimension::Percent(n) => percent(n),
+        _ => length(px(key)),
+    };
+    let margin = |key| {
+        if get(key).is_empty() {
+            length(0_f32)
+        } else {
+            inset(get(key))
+        }
+    };
     let mut out = Style {
-        position: if get("position") == "absolute" {
+        position: if matches!(get("position"), "absolute" | "fixed") {
             Position::Absolute
         } else {
             Position::Relative
         },
-        inset: Rect {
-            left: inset(get("left")),
-            right: inset(get("right")),
-            top: inset(get("top")),
-            bottom: inset(get("bottom")),
+        inset: if get("position") == "sticky" {
+            Rect::auto()
+        } else {
+            Rect {
+                left: inset(get("left")),
+                right: inset(get("right")),
+                top: inset(get("top")),
+                bottom: inset(get("bottom")),
+            }
         },
         border: length(px("borderWidth").max(0.)),
 
@@ -85,16 +270,16 @@ fn style(props: &Props) -> Style {
         },
         flex_shrink: number(get("flexShrink")).unwrap_or(1.),
         padding: Rect {
-            left: length(px("paddingLeft")),
-            right: length(px("paddingRight")),
-            top: length(px("paddingTop")),
-            bottom: length(px("paddingBottom")),
+            left: spacing("paddingLeft"),
+            right: spacing("paddingRight"),
+            top: spacing("paddingTop"),
+            bottom: spacing("paddingBottom"),
         },
         margin: Rect {
-            left: length(px("marginLeft")),
-            right: length(px("marginRight")),
-            top: length(px("marginTop")),
-            bottom: length(px("marginBottom")),
+            left: margin("marginLeft"),
+            right: margin("marginRight"),
+            top: margin("marginTop"),
+            bottom: margin("marginBottom"),
         },
         gap: length(number(get("gap")).unwrap_or(0.)),
         align_items: match get("alignItems") {
@@ -114,7 +299,32 @@ fn style(props: &Props) -> Style {
     };
     out.gap.width = length(number(get("columnGap")).unwrap_or(px("gap")));
     out.gap.height = length(number(get("rowGap")).unwrap_or(px("gap")));
+    if get("flexWrap") == "wrap-reverse" {
+        out.flex_wrap = FlexWrap::WrapReverse
+    }
+    out.align_items = alignment(get("alignItems"));
+    out.align_content = match get("alignContent") {
+        "start" | "flex-start" => Some(AlignContent::FlexStart),
+        "end" | "flex-end" => Some(AlignContent::FlexEnd),
+        "space-evenly" => Some(AlignContent::SpaceEvenly),
+        "space-between" => Some(AlignContent::SpaceBetween),
+        "space-around" => Some(AlignContent::SpaceAround),
+        "stretch" => Some(AlignContent::Stretch),
+        "center" => Some(AlignContent::Center),
+        _ => None,
+    };
+    if let Some(ratio) = number(get("aspectRatio")).filter(|r| *r > 0.) {
+        out.aspect_ratio = Some(ratio)
+    }
     if get("display") == "grid" {
+        out.grid_auto_flow = match get("gridAutoFlow") {
+            "column" => GridAutoFlow::Column,
+            "column dense" | "dense column" => GridAutoFlow::ColumnDense,
+            "dense" | "row dense" | "dense row" => GridAutoFlow::RowDense,
+            _ => GridAutoFlow::Row,
+        };
+        out.grid_auto_rows = single_tracks(get("gridAutoRows"));
+        out.grid_auto_columns = single_tracks(get("gridAutoColumns"));
         out.display = Display::Grid;
         out.grid_template_columns = tracks(get("gridTemplateColumns"));
         out.grid_template_rows = tracks(get("gridTemplateRows"));
@@ -145,16 +355,189 @@ fn style(props: &Props) -> Style {
     }
     out
 }
-type Tree = TaffyTree<(String, f32)>;
+type Tree = TaffyTree<(String, f32, Typography)>;
 
+// Parse stable box state on the node update path, once. Scroll and animation
+// commits should not re-parse styles or allocate property names for every node.
+#[derive(Clone)]
+struct Entry {
+    props: Props,
+    children: Vec<u32>,
+    text: String,
+    transform: String,
+    origin: String,
+    opacity: f32,
+    scroll: [f32; 2],
+    scroll_x: bool,
+    scroll_y: bool,
+    clip: bool,
+    button: bool,
+    pick: bool,
+    field: bool,
+    shadow: bool,
+    rounded: bool,
+    fixed: bool,
+    sticky: bool,
+    viewport: Option<f32>,
+    z: i32,
+    semantic: Option<Semantic>,
+}
+impl Entry {
+    fn new(id: u32, props: Props, text: String, children: Vec<u32>) -> Self {
+        let get = |k: &str| props.get(k).map(String::as_str).unwrap_or("");
+        let has = |k: &str| props.contains_key(k);
+        let semantic = props.get("role").map(|kind| Semantic {
+            id,
+            kind: kind.clone(),
+            label: get("label").into(),
+            value: props
+                .get("controlValue")
+                .or_else(|| props.get("toggle"))
+                .or_else(|| props.get("field"))
+                .cloned()
+                .unwrap_or_default(),
+            rect: [0.; 4],
+            focused: has("focused"),
+            disabled: has("disabled"),
+        });
+        Self {
+            transform: get("transform").into(),
+            origin: get("transformOrigin").into(),
+            opacity: number(get("opacity")).unwrap_or(1.).clamp(0., 1.),
+            scroll: [
+                number(get("offsetX")).unwrap_or(0.),
+                number(get("offset")).unwrap_or(0.),
+            ],
+            scroll_x: has("offsetX"),
+            scroll_y: has("offset"),
+            clip: has("offset")
+                || has("offsetX")
+                || ["overflow", "overflowX", "overflowY"]
+                    .iter()
+                    .any(|k| matches!(get(k), "hidden" | "clip")),
+            button: has("button"),
+            pick: text.is_empty()
+                && get("pointerEvents") != "none"
+                && get("visibility") != "hidden",
+            field: has("field"),
+            shadow: has("boxShadow"),
+            rounded: has("borderRadius")
+                || has("borderTopLeftRadius")
+                || has("borderTopRightRadius")
+                || has("borderBottomLeftRadius")
+                || has("borderBottomRightRadius"),
+            sticky: get("position") == "sticky",
+            fixed: get("position") == "fixed",
+            viewport: number(get("viewport")),
+            z: get("zIndex").parse().unwrap_or_default(),
+            props,
+            children,
+            text,
+            semantic,
+        }
+    }
+}
 pub struct Engine {
+    pub bounds: HashMap<u32, [f32; 4]>,
     pub editors: HashMap<u32, ([f32; 4], crate::editor::View)>,
     pub semantics: Vec<Semantic>,
     tree: Tree,
     ids: HashMap<u32, NodeId>,
-    nodes: HashMap<u32, (Props, String, Vec<u32>)>,
+    nodes: HashMap<u32, Entry>,
+    layered: std::collections::HashSet<u32>,
+    measurements: HashMap<(String, u32, Option<u32>), (Typography, Size<f32>)>,
+    pub inverse: HashMap<u32, Rc<Clip>>,
+    regions: Vec<(u32, [f32; 4])>,
+    field_inverse: HashMap<u32, tiny_skia::Transform>,
 }
 impl Engine {
+    pub fn visual(&mut self, id: u32, transform: String, opacity: f32, offset: f32, left: f32) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.transform = transform;
+            node.opacity = if opacity.is_finite() {
+                opacity.clamp(0., 1.)
+            } else {
+                1.
+            };
+            node.scroll = [left.max(0.), offset.max(0.)];
+        }
+    }
+    pub fn dimensions(&self, id: u32) -> Option<[f32; 4]> {
+        let l = self.tree.layout(*self.ids.get(&id)?).ok()?;
+        Some([
+            l.location.x,
+            l.location.y,
+            l.size.width,
+            self.nodes[&id].viewport.unwrap_or(l.size.height),
+        ])
+    }
+    pub fn element_at(&self, x: f32, y: f32) -> u32 {
+        self.regions
+            .iter()
+            .rev()
+            .find_map(|&(id, [l, t, w, h])| {
+                (x >= l && y >= t && x < l + w && y < t + h && self.contains(id, x, y))
+                    .then_some(id)
+            })
+            .unwrap_or_default()
+    }
+    pub fn field_hit(&self, id: u32, x: f32, y: f32, cmd: &str, caret: usize) -> usize {
+        let mut point = tiny_skia::Point::from_xy(x, y);
+        if let Some(inverse) = self.field_inverse.get(&id) {
+            inverse.map_point(&mut point);
+        }
+        self.editors
+            .get(&id)
+            .map_or(caret, |g| g.1.geo.hit(point.x, point.y, cmd, caret))
+    }
+    pub fn contains(&self, id: u32, x: f32, y: f32) -> bool {
+        self.inverse.get(&id).is_none_or(|clip| clip.contains(x, y))
+    }
+    // Reuse a newly mounted sibling's already parsed layout and immutable
+    // paint properties. A separate Taffy node owns its text and children.
+    pub fn instantiate(
+        &mut self,
+        key: u32,
+        source: u32,
+        label: String,
+        text: String,
+        children: Vec<u32>,
+    ) -> bool {
+        if self.ids.contains_key(&key) || !self.ids.contains_key(&source) {
+            return false;
+        }
+        let original = self.ids[&source];
+        let mut node = self.nodes[&source].clone();
+        let style = self.tree.style(original).unwrap().clone();
+        let next = if let Some((_, size, fmt)) = self.tree.get_node_context(original) {
+            self.tree
+                .new_leaf_with_context(style, (text.clone(), *size, fmt.clone()))
+        } else {
+            self.tree.new_leaf(style)
+        };
+        let Ok(id) = next else {
+            return false;
+        };
+        if !children.is_empty() {
+            let next: Vec<_> = children.iter().map(|k| self.ids[k]).collect();
+            self.tree.set_children(id, &next).unwrap();
+        }
+        if let Some(semantic) = &mut node.semantic {
+            semantic.id = key;
+            semantic.label.clone_from(&label);
+        }
+        if let Some(value) = node.props.get_mut("label") {
+            *value = label;
+        }
+        node.text = text;
+        node.children = children;
+        if node.z != 0 {
+            self.layered.insert(key);
+        }
+        self.ids.insert(key, id);
+        self.nodes.insert(key, node);
+        true
+    }
     pub fn update(&mut self, key: u32, p: Props, text: String, children: Vec<u32>) {
         self.editors.remove(&key);
         let st = style(&p);
@@ -167,21 +550,30 @@ impl Engine {
         if tree.style(id).unwrap() != &st {
             tree.set_style(id, st).unwrap()
         }
-        if !text.is_empty()
-            && old
-                .is_none_or(|(prev, t, _)| t != &text || prev.get("fontSize") != p.get("fontSize"))
-        {
-            tree.set_node_context(
-                id,
-                Some((text.clone(), number(&p["fontSize"]).unwrap_or(16.))),
-            )
-            .unwrap()
+        if !text.is_empty() {
+            let size = number(&p["fontSize"]).unwrap_or(16.);
+            let fmt = Typography::from_props(&p, size);
+            if tree
+                .get_node_context(id)
+                .is_none_or(|(t, v, f)| t != &text || *v != size || *f != fmt)
+            {
+                tree.set_node_context(id, Some((text.clone(), size, fmt)))
+                    .unwrap();
+            }
+        } else if tree.get_node_context(id).is_some() {
+            tree.set_node_context(id, None).unwrap();
         }
-        if old.is_none_or(|(_, _, c)| c != &children) {
+        if old.is_none_or(|node| node.children != children) {
             let ids: Vec<_> = children.iter().map(|k| self.ids[k]).collect();
             tree.set_children(id, &ids).unwrap()
         }
-        self.nodes.insert(key, (p, text, children));
+        let entry = Entry::new(key, p, text, children);
+        if entry.z != 0 {
+            self.layered.insert(key);
+        } else {
+            self.layered.remove(&key);
+        }
+        self.nodes.insert(key, entry);
     }
     pub fn commit(
         &mut self,
@@ -195,6 +587,7 @@ impl Engine {
             if let Some(id) = self.ids.remove(&k) {
                 tree.remove(id).unwrap();
                 self.nodes.remove(&k);
+                self.layered.remove(&k);
                 self.editors.remove(&k);
             }
         }
@@ -204,77 +597,209 @@ impl Engine {
             st.size.width = length(width);
             tree.set_style(root, st).unwrap()
         }
-        tree.compute_layout_with_measure(
-            root,
-            Size {
-                width: AvailableSpace::Definite(width),
-                height: AvailableSpace::MaxContent,
-            },
-            |known, available, _, context, _| {
-                let Some((text, size)) = context else {
-                    return Size::ZERO;
-                };
-                let w = known.width.or(match available.width {
-                    AvailableSpace::Definite(w) => Some(w),
-                    AvailableSpace::MinContent => Some(1.),
-                    _ => None,
-                });
-                let b = shape(fonts, text, *size, w);
-                let mut measured = Size::<f32>::ZERO;
-                for run in b.layout_runs() {
-                    measured.width = measured.width.max(run.line_w.ceil());
-                    measured.height += run.line_height
-                }
+        if tree.dirty(root).unwrap_or(true) {
+            tree.compute_layout_with_measure(
+                root,
                 Size {
-                    width: known.width.unwrap_or(measured.width),
-                    height: known.height.unwrap_or(measured.height.ceil()),
-                }
-            },
-        )
-        .unwrap();
-
+                    width: AvailableSpace::Definite(width),
+                    height: AvailableSpace::MaxContent,
+                },
+                |known, available, _, context, _| {
+                    let Some((text, size, fmt)) = context else {
+                        return Size::ZERO;
+                    };
+                    let w = known.width.or(match available.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        AvailableSpace::MinContent => Some(1.),
+                        _ => None,
+                    });
+                    // Flex and grid may measure identical labels several times
+                    // at identical widths. Never cache a large document or input.
+                    let key = if text.len() <= 512 && fmt.runs.is_empty() {
+                        Some((text.clone(), size.to_bits(), w.map(f32::to_bits)))
+                    } else {
+                        None
+                    };
+                    if let Some((cached, m)) = key.as_ref().and_then(|k| self.measurements.get(k)) {
+                        if cached == fmt {
+                            return Size {
+                                width: known.width.unwrap_or(m.width),
+                                height: known.height.unwrap_or(m.height),
+                            };
+                        }
+                    }
+                    let b = fmt.layout(fonts, text, *size, w);
+                    let mut measured = Size::<f32>::ZERO;
+                    for run in b.layout_runs() {
+                        measured.width = measured.width.max(
+                            (run.line_w + run.glyphs.len() as f32 * fmt.spacing * *size).ceil(),
+                        );
+                        measured.height += run.line_height
+                    }
+                    measured.height = measured.height.ceil();
+                    if let Some(k) = key {
+                        if self.measurements.len() >= 4096 {
+                            self.measurements.clear();
+                        }
+                        self.measurements.insert(k, (fmt.clone(), measured));
+                    }
+                    Size {
+                        width: known.width.unwrap_or(measured.width),
+                        height: known.height.unwrap_or(measured.height.ceil()),
+                    }
+                },
+            )
+            .unwrap();
+        }
         let mut ops = Vec::new();
         let mut hits = Vec::new();
 
         self.semantics.clear();
+        self.bounds.clear();
 
         let mut thumbs = vec![];
-        let mut stack = vec![(key, 0., 0., None, 1f32)];
-        while let Some((id, x, y, clip, opacity)) = stack.pop() {
-            let (p, text, children) = &self.nodes[&id];
+
+        self.inverse.clear();
+        self.field_inverse.clear();
+        self.regions.clear();
+        let viewport = [
+            0.,
+            0.,
+            width,
+            self.nodes[&key]
+                .viewport
+                .unwrap_or_else(|| tree.layout(root).unwrap().size.height),
+        ];
+        let mut stack = vec![(
+            key,
+            0.,
+            0.,
+            None,
+            1f32,
+            tiny_skia::Transform::identity(),
+            viewport,
+            None::<Rc<Vec<(u32, f32)>>>,
+            None::<Rc<Clip>>,
+        )];
+        while let Some((id, x, y, clip, opacity, parent, port, mut groups, masks)) = stack.pop() {
+            let node = &self.nodes[&id];
+            let p = &node.props;
+            let text = node.text.as_str();
             let get = |k: &str| p.get(k).map(String::as_str).unwrap_or("");
             let px = |k: &str| number(get(k)).unwrap_or(0.);
             let l = tree.layout(self.ids[&id]).unwrap();
-            let (x, y, w, h) = (
-                x + l.location.x + px("shiftX"),
-                y + l.location.y + px("shiftY"),
+            let (mut x, mut y, w, h) = (
+                x + l.location.x,
+                y + l.location.y,
                 l.size.width,
                 l.size.height,
             );
+            let fixed = node.fixed && parent.is_identity();
+            let clip = if fixed { Some(viewport) } else { clip };
+            if node.sticky || fixed {
+                let port = if fixed { viewport } else { port };
+                let pos = |a: &str, b: &str, start: f32, extent: f32, size: f32, v: f32| {
+                    if let Some(n) = crate::transform::length(get(a), extent) {
+                        if fixed {
+                            start + n
+                        } else {
+                            v.max(start + n)
+                        }
+                    } else if let Some(n) = crate::transform::length(get(b), extent) {
+                        let end = start + extent - size - n;
+                        if fixed {
+                            end
+                        } else {
+                            v.min(end)
+                        }
+                    } else if fixed {
+                        start
+                    } else {
+                        v
+                    }
+                };
+                x = pos("left", "right", port[0], port[2], w, x);
+                y = pos("top", "bottom", port[1], port[3], h, y);
+            }
             let rect = [x, y, w, h];
-            let opacity = opacity * number(get("opacity")).unwrap_or(1.).clamp(0., 1.);
-            let view = [x, y, w, number(get("viewport")).unwrap_or(h)];
-            let visible = intersect(view, clip);
-            if p.contains_key("role") {
+            let tx = crate::transform::compose(parent, rect, &node.transform, &node.origin);
+            let mapped = !tx.is_identity() && !tx.is_translate();
+            let bounds = |r| crate::transform::bounds(tx, r);
+            let masks: Clips = if fixed { None } else { masks };
+            // Isolate partially transparent stacking contexts so overlapping
+            // descendants do not double-blend the parent into the background.
+            let grouped = node.opacity > 0.
+                && node.opacity < 1.
+                && opacity > 0.
+                && (!node.children.is_empty()
+                    || node.field
+                    || node.shadow
+                    || p.contains_key("borderWidth")
+                    || p.contains_key("image"))
+                && groups.as_ref().is_none_or(|g| g.len() < 16);
+            let opacity = if grouped {
+                let mut path = groups.as_deref().cloned().unwrap_or_default();
+                path.push((id, node.opacity));
+                groups = Some(Rc::new(path));
+                opacity
+            } else {
+                opacity * node.opacity
+            };
+            let view = [x, y, w, node.viewport.unwrap_or(h)];
+            let screen = bounds(view);
+            self.bounds.insert(id, screen);
+
+            let visible = intersect(screen, clip);
+            if let Some(sem) = &node.semantic {
                 self.semantics.push(Semantic {
-                    id,
                     rect: visible,
-                    kind: get("role").into(),
-                    label: get("label").into(),
-                    value: get("field").into(),
-                    focused: p.contains_key("focused"),
-                    disabled: p.contains_key("disabled"),
+                    ..sem.clone()
                 });
             }
-            let mut offset = 0.;
-            let mut child_clip = clip;
-            if p.contains_key("offset")
-                || get("overflow") == "hidden"
-                || get("overflowY") == "hidden"
-            {
-                child_clip = Some(visible)
+            let corners = if node.rounded {
+                let dim = w.min(view[3]).max(0.);
+                let radius = |s: &str| crate::transform::length(s, dim).unwrap_or(0.).max(0.);
+                let fallback = radius(get("borderRadius"));
+                Corners(
+                    [
+                        "borderTopLeftRadius",
+                        "borderTopRightRadius",
+                        "borderBottomRightRadius",
+                        "borderBottomLeftRadius",
+                    ]
+                    .map(|k| p.get(k).map_or(fallback, |s| radius(s))),
+                )
+                .normalized(w, view[3])
+            } else {
+                Corners::default()
+            };
+            let hit_visible = node.pick && visible[2] > 0. && visible[3] > 0.;
+            if hit_visible {
+                self.regions.push((id, visible));
             }
-            let mut hit = |max: f32, offset: f32| {
+            if node.field && mapped {
+                if let Some(inverse) = tx.invert() {
+                    self.field_inverse.insert(id, inverse);
+                }
+            }
+            let shaped = (mapped || corners.rounded()) && (node.clip || hit_visible || node.field);
+            let own_mask = if shaped {
+                Clip::chain(&masks, view, corners, tx)
+            } else {
+                masks.clone()
+            };
+            let clipped_hit = own_mask.is_some() && (hit_visible || node.scroll_x || node.scroll_y);
+            if clipped_hit {
+                self.inverse.insert(id, own_mask.as_ref().unwrap().clone());
+            }
+            let child_masks = if node.clip {
+                own_mask.clone()
+            } else {
+                masks.clone()
+            };
+            let mut offset = [0.; 2];
+            let child_clip = if node.clip { Some(visible) } else { clip };
+            let mut hit = |max: f32, scroll: f32, max_x: f32, scroll_x: f32| {
                 hits.extend([
                     id as f64,
                     visible[0] as f64,
@@ -282,39 +807,102 @@ impl Engine {
                     visible[2] as f64,
                     visible[3] as f64,
                     max as f64,
-                    offset as f64,
-                    y as f64,
-                    h as f64,
-                ])
+                    scroll as f64,
+                    screen[1] as f64,
+                    screen[3] as f64,
+                    max_x as f64,
+                    scroll_x as f64,
+                    screen[0] as f64,
+                    screen[2] as f64,
+                    clipped_hit as u8 as f64,
+                ]);
             };
-            if p.contains_key("offset") {
-                let bottom = children
-                    .iter()
-                    .map(|k| {
-                        let c = tree.layout(self.ids[k]).unwrap();
-                        c.location.y + c.size.height
-                    })
-                    .fold(0f32, f32::max);
-                let max = (bottom + px("paddingBottom") - view[3]).max(0.);
-                offset = px("offset").clamp(0., max);
-                if max > 0. && view[3] > 12. {
-                    let th = (view[3] * view[3] / (max + view[3])).max(12.);
+            if node.scroll_x || node.scroll_y {
+                let mut extent = [0f32; 2];
+                for child in &node.children {
+                    if self.nodes[child].fixed {
+                        continue;
+                    }
+                    let c = tree.layout(self.ids[child]).unwrap();
+                    extent[0] = extent[0].max(c.location.x + c.size.width + c.margin.right);
+                    extent[1] = extent[1].max(c.location.y + c.size.height + c.margin.bottom);
+                }
+                let max = [
+                    if node.scroll_x {
+                        (extent[0] + l.padding.right + l.border.right - w).max(0.)
+                    } else {
+                        0.
+                    },
+                    if node.scroll_y {
+                        (extent[1] + l.padding.bottom + l.border.bottom - view[3]).max(0.)
+                    } else {
+                        0.
+                    },
+                ];
+                for axis in 0..2 {
+                    offset[axis] = node.scroll[axis].clamp(0., max[axis]);
+                    let size = view[axis + 2];
+                    if max[axis] <= 0. || size <= 12. {
+                        continue;
+                    }
+                    let thumb = (size * size / (max[axis] + size)).max(12.);
+                    let shift = offset[axis] / max[axis] * (size - thumb);
+                    let r = if axis == 1 {
+                        [x + w - 5., y + shift, 4., thumb]
+                    } else {
+                        [x + shift, y + view[3] - 5., thumb, 4.]
+                    };
                     thumbs.push(crate::Op {
-                        id: id as u64 * 32 + 31,
-                        rect: [x + w - 4., y + offset / max * (view[3] - th), 3., th],
+                        id: id as u64 * 32 + 30 + axis as u64,
+                        mapping: mapped.then_some((r, tx)),
+                        corners: Corners([2.; 4]),
+                        masks: child_masks.clone(),
+                        groups: groups.clone(),
+                        rect: bounds(r),
                         fill: "#53665d88".into(),
                         opacity,
-                        metric: 1.5,
+                        metric: 2.,
                         clip: child_clip,
                         text: String::new(),
                         align: None,
-                    })
+                        typography: Default::default(),
+                    });
                 }
-                hit(max, offset)
+                hit(max[1], offset[1], max[0], offset[0])
             }
-            if p.contains_key("button") {
-                hit(-1., 0.)
+            if node.button && ((visible[2] > 0. && visible[3] > 0.) || p.contains_key("focused")) {
+                hit(-1., 0., 0., 0.);
             }
+            let child_port = if node.scroll_x || node.scroll_y {
+                view
+            } else {
+                port
+            };
+            let start = stack.len();
+            for child in node.children.iter().rev() {
+                stack.push((
+                    *child,
+                    x - offset[0],
+                    y - offset[1],
+                    child_clip,
+                    opacity,
+                    tx,
+                    child_port,
+                    groups.clone(),
+                    child_masks.clone(),
+                ));
+            }
+            if !self.layered.is_empty() && node.children.len() > 1 {
+                stack[start..].sort_by_key(|v| std::cmp::Reverse(self.nodes[&v.0].z));
+            }
+            // Keep geometry, semantics and keyboard targets for offscreen nodes.
+            // Don't construct thousands of paint operations the clip will discard.
+            if !node.field
+                && (opacity <= 0. || (visible[2] <= 0. || visible[3] <= 0.) && !node.shadow)
+            {
+                continue;
+            }
+            let border = px("borderWidth").max(0.);
             let mut push = |part: u64,
                             rect: [f32; 4],
                             fill: &str,
@@ -324,12 +912,33 @@ impl Engine {
                 if !fill.is_empty() {
                     ops.push(crate::Op {
                         id: id as u64 * 32 + part,
+                        typography: tree
+                            .get_node_context(self.ids[&id])
+                            .map(|v| v.2.clone())
+                            .unwrap_or_default(),
                         align: match get("textAlign") {
                             "center" => Some(cosmic_text::Align::Center),
-                            "right" => Some(cosmic_text::Align::Right),
+                            "right" | "end" => Some(cosmic_text::Align::Right),
+                            "justify" => Some(cosmic_text::Align::Justified),
                             _ => None,
                         },
-                        rect,
+                        mapping: mapped.then_some((rect, tx)),
+                        masks: if matches!(part, 2..=4 | 6 | 7) {
+                            own_mask.clone()
+                        } else {
+                            masks.clone()
+                        },
+                        groups: groups.clone(),
+                        corners: if !text.is_empty() {
+                            Corners::default()
+                        } else {
+                            match part {
+                                0 => corners,
+                                1 => corners.inset(border),
+                                _ => Corners([metric; 4]),
+                            }
+                        },
+                        rect: bounds(rect),
                         fill: fill.into(),
                         text: text.into(),
                         metric,
@@ -338,8 +947,7 @@ impl Engine {
                     })
                 }
             };
-            let r = px("borderRadius");
-            let border = px("borderWidth").max(0.);
+            let r = corners.0[0];
             // Approximate one outer shadow with concentric translucent contours.
             let shadow: Vec<_> = get("boxShadow").split_whitespace().collect();
             if shadow.len() >= 4 {
@@ -408,6 +1016,67 @@ impl Engine {
                     Some(visible),
                 )
             }
+            if p.contains_key("choice") {
+                let height = h.min(36.);
+                push(
+                    23,
+                    [
+                        x + 10.,
+                        y + (height - px("fontSize") * 1.5) * 0.5,
+                        (w - 34.).max(1.),
+                        height,
+                    ],
+                    get("color"),
+                    get("choice"),
+                    px("fontSize"),
+                    Some(visible),
+                );
+                if get("role") == "select" {
+                    push(
+                        24,
+                        [x + w - 21., y + 5., 20., 26.],
+                        get("color"),
+                        "v",
+                        16.,
+                        Some(visible),
+                    )
+                }
+            }
+            if p.contains_key("slider") {
+                let pos = (w - 16.).max(0.) * px("slider").clamp(0., 1.);
+                let accent = if get("accentColor").is_empty() {
+                    "#186451"
+                } else {
+                    get("accentColor")
+                };
+                push(
+                    23,
+                    [x + 8., y + h / 2. - 2., w - 16., 4.],
+                    "#ccd7d2",
+                    "",
+                    2.,
+                    clip,
+                );
+                push(24, [x + 8., y + h / 2. - 2., pos, 4.], accent, "", 2., clip);
+                push(
+                    25,
+                    [x + pos, y + h / 2. - 8., 16., 16.],
+                    accent,
+                    "",
+                    8.,
+                    clip,
+                )
+            }
+            if get("toggle") == "on" {
+                push(
+                    22,
+                    [x + w * 0.26, y + h * 0.26, w * 0.48, h * 0.48],
+                    "#ffffff",
+                    "",
+                    r.min(5.),
+                    clip,
+                )
+            }
             if p.contains_key("field") {
                 let size = px("fontSize");
                 let multi = get("multi") == "1";
@@ -419,7 +1088,7 @@ impl Engine {
                     (w - pad * 2.).max(1.),
                     (h - 2. * py).max(1.),
                 ];
-                let field = Some(intersect(area, clip));
+                let field = Some(intersect(bounds(area), clip));
                 let value = get("field");
                 let caret = px("caret") as usize;
                 if !self.editors.get(&id).is_some_and(|(a, _)| *a == area) {
@@ -442,7 +1111,18 @@ impl Engine {
                 }
                 let view = &self.editors[&id].1;
                 for &r in &view.selection {
-                    push(6, r, "#a9d4ff", "", 0., field)
+                    if p.contains_key("preedit") {
+                        push(
+                            6,
+                            [r[0], r[1] + r[3] - 2., r[2], 1.5],
+                            get("color"),
+                            "",
+                            0.,
+                            field,
+                        );
+                    } else {
+                        push(6, r, "#a9d4ff", "", 0., field);
+                    }
                 }
                 push(
                     3,
@@ -456,11 +1136,13 @@ impl Engine {
                     size,
                     field,
                 );
-                if p.contains_key("focused") && caret == px("anchor") as usize {
+                if p.contains_key("focused")
+                    && (caret == px("anchor") as usize || p.contains_key("preedit"))
+                {
                     push(4, view.caret, get("color"), "", 0., field)
                 }
                 if multi {
-                    hit(view.max, view.offset);
+                    hit(view.max, view.offset, 0., 0.);
                     if view.max > 0. && h > 12. {
                         let th = (h * h / (view.max + h)).max(12.);
                         push(
@@ -477,17 +1159,6 @@ impl Engine {
             if p.contains_key("focused") && !p.contains_key("field") {
                 push(5, [x, y, w, 3.], "#fb923c", "", 0., clip)
             }
-            let mut children = children.clone();
-            children.sort_by_key(|id| {
-                self.nodes[id]
-                    .0
-                    .get("zIndex")
-                    .and_then(|s| s.parse::<i32>().ok())
-                    .unwrap_or(0)
-            });
-            for child in children.iter().rev() {
-                stack.push((*child, x, y - offset, child_clip, opacity))
-            }
         }
         ops.extend(thumbs);
         (ops, hits)
@@ -496,11 +1167,17 @@ impl Engine {
 impl Default for Engine {
     fn default() -> Self {
         Self {
+            bounds: HashMap::new(),
             semantics: vec![],
             editors: HashMap::new(),
             tree: Tree::new(),
             ids: HashMap::new(),
             nodes: HashMap::new(),
+            layered: Default::default(),
+            measurements: HashMap::new(),
+            inverse: HashMap::new(),
+            regions: Vec::new(),
+            field_inverse: HashMap::new(),
         }
     }
 }
@@ -582,6 +1259,7 @@ fn alignment(s: &str) -> Option<AlignItems> {
         "start" | "flex-start" => Some(AlignItems::Start),
         "end" | "flex-end" => Some(AlignItems::End),
         "stretch" => Some(AlignItems::Stretch),
+        "baseline" => Some(AlignItems::Baseline),
         _ => None,
     }
 }
@@ -611,20 +1289,64 @@ fn placement(s: &str) -> Line<GridPlacement> {
         end: parse(end),
     }
 }
+fn single_tracks(s: &str) -> Vec<NonRepeatedTrackSizingFunction> {
+    plain_tracks(s)
+        .into_iter()
+        .filter_map(|t| match t {
+            TrackSizingFunction::Single(v) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
 fn tracks(s: &str) -> Vec<TrackSizingFunction> {
+    for (prefix, kind) in [
+        ("repeat(auto-fill,", GridTrackRepetition::AutoFill),
+        ("repeat(auto-fit,", GridTrackRepetition::AutoFit),
+    ] {
+        if let Some(list) = s.strip_prefix(prefix).and_then(|v| v.strip_suffix(')')) {
+            let tracks = single_tracks(list);
+            if !tracks.is_empty() {
+                return vec![TrackSizingFunction::Repeat(kind, tracks)];
+            }
+        }
+    }
+    plain_tracks(s)
+}
+fn plain_tracks(s: &str) -> Vec<TrackSizingFunction> {
     s.split_whitespace()
         .take(256)
         .map(|t| {
+            if t == "min-content" {
+                return min_content();
+            }
+            if t == "max-content" {
+                return max_content();
+            }
+            if let Some(n) = t
+                .strip_prefix("fit-content(")
+                .and_then(|v| v.strip_suffix(')'))
+                .and_then(number)
+            {
+                return fit_content(length(n));
+            }
             if let Some((a, b)) = t
                 .strip_prefix("minmax(")
                 .and_then(|t| t.strip_suffix(')'))
                 .and_then(|s| s.split_once(','))
             {
-                let min = number(a).map(length).unwrap_or(auto());
+                let min = match a {
+                    "min-content" => min_content(),
+                    "max-content" => max_content(),
+                    _ => number(a).map(length).unwrap_or(auto()),
+                };
                 let max = if let Some(k) = b.strip_suffix("fr").and_then(number) {
                     fr(k)
                 } else {
-                    number(b).map(length).unwrap_or(auto())
+                    match b {
+                        "min-content" => min_content(),
+                        "max-content" => max_content(),
+                        _ => number(b).map(length).unwrap_or(auto()),
+                    }
                 };
                 minmax(min, max)
             } else if let Some(v) = t.strip_suffix("fr").and_then(number) {

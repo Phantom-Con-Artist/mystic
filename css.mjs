@@ -108,7 +108,13 @@ function selector(sel) {
           ":placeholder-shown",
           ":focus",
           ":hover",
+          ":active",
+          ":focus-visible",
           ":disabled",
+          ":checked",
+          ":required",
+          ":valid",
+          ":invalid",
           ":first-child",
           ":last-child",
         ].includes(n.value))

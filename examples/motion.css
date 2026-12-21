@@ -1,0 +1,117 @@
+main {
+  background: #111518;
+  color: #f3f3eb;
+  padding: 26px 55px 50px;
+}
+header,
+.divider,
+.track,
+section,
+.wave {
+  display: flex;
+  align-items: center;
+}
+header {
+  height: 38px;
+  font-size: 14px;
+  letter-spacing: 1.5px;
+}
+header b {
+  color: #c5f575;
+}
+header span {
+  text-align: right;
+  color: #a6adae;
+  font-size: 11px;
+}
+section {
+  height: 324px;
+}
+.intro {
+  width: 470px;
+}
+small {
+  font-size: 12px;
+  color: #a2a7aa;
+  letter-spacing: 1.3px;
+}
+.intro small {
+  color: #c5f575;
+}
+h1 {
+  font-weight: bold;
+  font-size: 64px;
+  letter-spacing: -2px;
+}
+p {
+  color: #b5babe;
+  font-size: 17px;
+}
+button {
+  background: #c5f575;
+  color: #18231a;
+  width: 156px;
+  border-radius: 24px;
+  text-align: center;
+  padding: 11px;
+  font-size: 15px;
+  font-weight: bold;
+  margin-top: 28px;
+}
+button:hover {
+  background: white;
+}
+.album {
+  height: 228px;
+}
+.cover {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  width: 228px;
+  height: 228px;
+}
+.rear {
+  background: #ff9068;
+}
+.middle {
+  background: #b4a5fc;
+}
+.divider {
+  height: 62px;
+}
+.divider b {
+  font-size: 22px;
+}
+.divider small {
+  text-align: right;
+}
+article {
+  gap: 4px;
+}
+.track {
+  background: #1d2226;
+  padding: 0 20px;
+  gap: 20px;
+  border-radius: 10px;
+  height: 68px;
+}
+.track small {
+  width: 48px;
+}
+.track span {
+  font-size: 17px;
+}
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+}
+.wave {
+  gap: 3px;
+  width: 170px;
+}
+.bar {
+  width: 3px;
+  border-radius: 2px;
+}

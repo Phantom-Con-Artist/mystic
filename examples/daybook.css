@@ -1,0 +1,181 @@
+main,
+header,
+.brand,
+a,
+form,
+.search,
+.row,
+.add {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+main {
+  height: 100vh;
+  align-items: stretch;
+  gap: 0;
+  background: #f8f9f6;
+  color: #203732;
+}
+aside {
+  width: 228px;
+  padding: 32px 18px;
+  background: #173b34;
+  color: white;
+  gap: 6px;
+}
+.brand {
+  font-size: 24px;
+  padding: 0 12px;
+  color: #e0f8c5;
+}
+.caption {
+  font-size: 12px;
+  color: #6b7973;
+  margin: 32px 0 12px;
+}
+aside .caption {
+  color: #99b8aa;
+  margin: 44px 14px 8px;
+}
+a {
+  color: #d9ebe4;
+  padding: 12px 14px;
+  border-radius: 9px;
+}
+a:hover {
+  background: #254a42;
+}
+a.active {
+  background: #355c50;
+  color: #e0f8c5;
+}
+.progress {
+  position: absolute;
+  bottom: 28px;
+  left: 26px;
+  right: 26px;
+  gap: 10px;
+  color: #d5efb8;
+  font-size: 14px;
+}
+.track,
+.track div {
+  height: 5px;
+  background: #3e5f55;
+  border-radius: 3px;
+}
+.track div {
+  background: #b5e483;
+}
+section {
+  padding: 32px 40px;
+  min-width: 0;
+}
+h1 {
+  font-size: 32px;
+}
+.search,
+form,
+.row {
+  border: 1px solid #dfe6de;
+  background: white;
+  border-radius: 12px;
+}
+.search {
+  width: 192px;
+  padding: 0 12px;
+  gap: 2px;
+  color: #66796e;
+}
+input {
+  font-size: 16px;
+  color: #203732;
+  min-width: 0;
+}
+.search input {
+  font-size: 14px;
+}
+form {
+  padding: 10px 12px 10px 18px;
+  margin-top: 30px;
+  color: #427767;
+  gap: 4px;
+}
+.add {
+  width: 116px;
+  padding: 10px 12px;
+  gap: 4px;
+  border-radius: 8px;
+  background: #1f5848;
+  color: white;
+  font-size: 15px;
+}
+.add:hover {
+  background: #32705a;
+}
+article {
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.row {
+  padding: 14px 18px;
+  gap: 16px;
+  min-height: 64px;
+}
+.row:hover {
+  border-color: #a0beb2;
+}
+.done {
+  color: #72867c;
+}
+.delete {
+  width: 32px;
+  padding: 7px;
+  color: #87978f;
+  border-radius: 6px;
+}
+.delete:hover {
+  background: #ffebe5;
+  color: #ad4935;
+}
+@media (max-width: 720px) {
+  aside {
+    width: 178px;
+    padding: 24px 8px;
+  }
+  section {
+    padding: 24px 14px;
+  }
+  .search {
+    width: 150px;
+  }
+}
+@media (max-width: 540px) {
+  main {
+    flex-direction: column;
+  }
+  aside {
+    width: 100%;
+    display: flex;
+    gap: 0;
+    padding: 4px;
+  }
+  .brand,
+  aside .caption,
+  .progress,
+  a svg {
+    display: none;
+  }
+  a {
+    padding: 10px 4px;
+    font-size: 14px;
+  }
+  section {
+    min-height: 0;
+  }
+  h1 {
+    font-size: 21px;
+  }
+}

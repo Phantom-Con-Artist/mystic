@@ -1,10 +1,22 @@
 let focused = null,
   hovered = null;
+function elementChildren(p) {
+  if (!p) return [];
+  if (!p._elementChildren) {
+    p._elementChildren = p.childNodes.filter((c) => c.nodeType === 1);
+    p._elementChildren.forEach((c, i) => (c._elementIndex = i));
+  }
+  return p._elementChildren;
+}
 function matches(n, parts, i = parts.length - 1) {
   if (!n || n.nodeType !== 1) return false;
   for (const [kind, v, key, op] of parts[i][0]) {
     if (kind === "id" && n.attrs.id !== v) return false;
-    if (kind === "class" && !n.className.split(/\s+/).includes(v)) return false;
+    if (kind === "class") {
+      const names = n.className || "";
+      if (names !== v && (!names || !names.split(/\s+/).includes(v)))
+        return false;
+    }
     if (kind === "tag" && n.localName !== v) return false;
     if (
       kind === "group" &&
@@ -12,8 +24,8 @@ function matches(n, parts, i = parts.length - 1) {
     )
       return false;
     if (kind === "nth") {
-      const i =
-        n.parentNode?.childNodes.filter((x) => x.nodeType === 1).indexOf(n) + 1;
+      elementChildren(n.parentNode);
+      const i = n._elementIndex + 1;
       const formula = v === "odd" ? "2n+1" : v === "even" ? "2n" : v;
       const m = formula.match(/^([+-]?\d*)n([+-]\d+)?$/);
       const a = m
@@ -55,10 +67,7 @@ function matches(n, parts, i = parts.length - 1) {
         (!["input", "textarea", "button"].includes(n.localName) || n.disabled)
       )
         return false;
-      if (
-        v === ":only-child" &&
-        n.parentNode?.childNodes.filter((c) => c.nodeType === 1).length !== 1
-      )
+      if (v === ":only-child" && elementChildren(n.parentNode).length !== 1)
         return false;
       if (v === ":focus-within") {
         let p = focused;
@@ -71,21 +80,28 @@ function matches(n, parts, i = parts.length - 1) {
         return false;
       if (v === ":root" && n !== document.documentElement) return false;
       if (v === ":focus" && n !== focused) return false;
-      if (v === ":hover" && n !== hovered) return false;
+      if (v === ":hover" && !n._hovered) return false;
+      if (v === ":active" && !n._active) return false;
+      if (v === ":focus-visible" && (!globalThis.keyboardMode || n !== focused))
+        return false;
+      if (v === ":invalid" && (!n.willValidate || n.validity.valid))
+        return false;
+      if (v === ":valid" && (!n.willValidate || !n.validity.valid))
+        return false;
+      if (v === ":checked" && !n.checked) return false;
+      if (v === ":required" && !n.required) return false;
       if (v === ":disabled" && n.getAttribute("disabled") === null)
         return false;
       if (
         (v === ":first-child" || v === ":last-child") &&
-        n.parentNode?.childNodes
-          .filter((c) => c.nodeType === 1)
-          .at(v === ":first-child" ? 0 : -1) !== n
+        elementChildren(n.parentNode).at(v === ":first-child" ? 0 : -1) !== n
       )
         return false;
     }
   }
   if (!i) return true;
   if (["+", "~"].includes(parts[i - 1][1])) {
-    const siblings = n.parentNode.childNodes.filter((c) => c.nodeType === 1);
+    const siblings = elementChildren(n.parentNode);
     for (let j = siblings.indexOf(n) - 1; j >= 0; j--) {
       if (matches(siblings[j], parts, i - 1)) return true;
       if (parts[i - 1][1] === "+") break;
@@ -103,8 +119,73 @@ function assignStyle(out, k, v) {
     out[k] = v;
     return;
   }
-  k = k.replace(/-([a-z])/g, (_, l) => l.toUpperCase());
-  if (k === "background") k = "backgroundColor";
+  if (k.includes("-")) k = k.replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+  if (k === "font") {
+    const m = v.match(
+      /^(.*?)\b([.\d]+(?:px|rem|em|%))(?:\s*\/\s*([^\s]+))?\s+(.+)$/,
+    );
+    if (m)
+      Object.assign(out, {
+        fontSize: m[2],
+        fontWeight: m[1].match(/bold|[1-9]00/)?.[0] || "normal",
+        fontStyle: /italic|oblique/.test(m[1]) ? "italic" : "normal",
+        lineHeight: m[3] || "normal",
+        fontFamily: m[4],
+      });
+    return;
+  }
+  if (k === "flexFlow") {
+    for (const item of v.split(/\s+/))
+      out[item.includes("wrap") ? "flexWrap" : "flexDirection"] = item;
+    return;
+  }
+  if (k === "placeContent" || k === "placeSelf") {
+    const [a, b = a] = splitList(v, true),
+      suffix = k.slice(5);
+    out["align" + suffix] = a;
+    out["justify" + suffix] = b;
+    return;
+  }
+  if (/^(padding|margin|inset)(Inline|Block)$/.test(k)) {
+    const prefix = k.startsWith("inset")
+      ? ""
+      : k.startsWith("margin")
+        ? "margin"
+        : "padding";
+    const keys = k.endsWith("Block") ? ["Top", "Bottom"] : ["Left", "Right"];
+    const [first, last = first] = splitList(v, true);
+    keys.forEach(
+      (key, i) =>
+        (out[prefix ? prefix + key : key.toLowerCase()] = i ? last : first),
+    );
+    return;
+  }
+  if (k === "gridArea" && v.includes("/")) {
+    const [r, c = "auto", re = "auto", ce = "auto"] = v.split("/");
+    out.gridColumn = c + "/" + ce;
+    out.gridRow = r + "/" + re;
+    return;
+  }
+  if (
+    k === "background" ||
+    (k === "backgroundImage" && v.includes("gradient("))
+  )
+    k = "backgroundColor";
+  if (k === "borderRadius" && v.includes(" ")) {
+    const [tl, tr = tl, br = tl, bl = tr] = splitList(v.split("/")[0], true);
+    Object.assign(out, {
+      borderTopLeftRadius: tl,
+      borderTopRightRadius: tr,
+      borderBottomRightRadius: br,
+      borderBottomLeftRadius: bl,
+    });
+    return;
+  }
+  if (k === "overflow") {
+    const [a, b = a] = splitList(v, true);
+    out.overflowX = a;
+    out.overflowY = b;
+  }
   if (k === "gap") {
     const [row, column = row] = splitList(v, true);
     out.rowGap = row;
@@ -127,6 +208,7 @@ function assignStyle(out, k, v) {
       .replace(/repeat\((\d+),\s*((?:[^()]|\([^()]*\))+)\)/g, (_, n, t) =>
         Array(Math.min(128, +n)).fill(t).join(" "),
       )
+      .replace(/repeat\((auto-fill|auto-fit),\s*/g, "repeat($1,")
       .replace(/minmax\(([^,]+),\s*/g, "minmax($1,");
   if (k === "margin" || k === "padding") {
     const [t, r = t, b = t, l = r] = splitList(v, true);
@@ -137,7 +219,16 @@ function assignStyle(out, k, v) {
       [k + "Left"]: l,
     });
   } else if (k === "flex") {
-    const [grow, shrink = "1", basis = "0px"] = v.split(/\s+/);
+    v = { auto: "1 1 auto", none: "0 0 auto", initial: "0 1 auto" }[v] || v;
+    let [grow, shrink = "1", basis = "0px"] = v.split(/\s+/);
+    if (!Number.isFinite(+grow)) {
+      basis = grow;
+      grow = "1";
+    }
+    if (!Number.isFinite(+shrink)) {
+      basis = shrink;
+      shrink = "1";
+    }
     Object.assign(out, {
       flexGrow: grow,
       flexShrink: shrink,
@@ -145,41 +236,152 @@ function assignStyle(out, k, v) {
     });
   } else out[k] = v;
 }
+// Share immutable cascade results only within a pass. A template is keyed
+// by the resolved parent template and the complete ordered selector match.
+// Inline styles and live transitions keep their own state.
+let ruleProgram, stylePass;
+function beginStyles() {
+  stylePass = { tokens: new WeakMap(), variants: new WeakMap(), count: 0 };
+}
+function rulesFor(tag) {
+  if (
+    ruleProgram?.source !== mysticRules ||
+    ruleProgram.width !== innerWidth ||
+    ruleProgram.height !== innerHeight
+  ) {
+    const active = [];
+    for (const rule of mysticRules) {
+      if (
+        !rule.media.every(([op, k, v]) => {
+          const x = k === "width" ? innerWidth : innerHeight;
+          return op === "min" ? x >= +v : x <= +v;
+        })
+      )
+        continue;
+      const normal = {},
+        important = [];
+      for (const [key, value, imp] of rule.decls) {
+        if (imp) important.push([key, value]);
+        else assignStyle(normal, key, value);
+      }
+      active.push({ rule, normal, important, index: active.length });
+    }
+    ruleProgram = {
+      source: mysticRules,
+      width: innerWidth,
+      height: innerHeight,
+      active,
+      tags: new Map(),
+    };
+  }
+  const { tags, active } = ruleProgram;
+  let candidates = tags.get(tag);
+  if (!candidates) {
+    candidates = active.filter(({ rule }) => !rule.tag || rule.tag === tag);
+    if (tags.size < 512) tags.set(tag, candidates);
+  }
+  return candidates;
+}
+function stateSelectorMatches(n, pseudo) {
+  const list = (ruleProgram.states ??= new Map());
+  if (!list.has(pseudo)) {
+    const filters = [];
+    for (const { rule } of ruleProgram.active) {
+      for (const [tests] of rule.parts || []) {
+        if (
+          tests.some(
+            (t) =>
+              t[1] === pseudo ||
+              (t[0] === "group" &&
+                t[2].some((alt) =>
+                  alt.some(([t]) => t.some((v) => v[1] === pseudo)),
+                )),
+          )
+        )
+          filters.push([
+            [
+              tests.filter((t) =>
+                ["id", "class", "tag", "attribute"].includes(t[0]),
+              ),
+              "",
+            ],
+          ]);
+      }
+    }
+    list.set(pseudo, filters);
+  }
+  return list.get(pseudo).some((parts) => matches(n, parts));
+}
 function computed(n, parent = {}) {
   const raw = {},
     important = [];
-  for (const rule of mysticRules) {
-    if (rule.tag && rule.tag !== n.localName) continue;
-    if (
-      !rule.media.every(([op, k, v]) =>
-        op === "min"
-          ? (k === "width" ? innerWidth : innerHeight) >= +v
-          : (k === "width" ? innerWidth : innerHeight) <= +v,
-      )
-    )
-      continue;
-    if (!matches(n, rule.parts)) continue;
-    for (const [k, v, imp] of rule.decls)
-      if (imp) important.push([k, v]);
-      else assignStyle(raw, k, v);
+  let variants, signature;
+  if (
+    stylePass &&
+    !n._styled &&
+    !n.moving &&
+    !n.transitions &&
+    !n.animations?.length &&
+    stylePass.count < 1024
+  ) {
+    const context = stylePass.tokens.get(parent) || parent;
+    variants = stylePass.variants.get(context);
+    if (!variants) stylePass.variants.set(context, (variants = new Map()));
+    signature = n.localName;
   }
-  for (const [k, v] of Object.entries(n.style))
-    if (typeof v !== "function" && v != null && v !== "")
-      assignStyle(raw, k, String(v));
+  for (const entry of rulesFor(n.localName)) {
+    const rule = entry.rule;
+    if (rule.test ? !rule.test(n) : !matches(n, rule.parts)) continue;
+    if (variants) signature += "|" + entry.index;
+    Object.assign(raw, entry.normal);
+    if (entry.important.length) important.push(...entry.important);
+  }
+  const previous = variants?.get(signature);
+  if (previous) {
+    const copy = { ...previous };
+    n._baseTransform = copy.transform;
+    n._baseOpacity = copy.opacity;
+    n._cssMotion = false;
+    stylePass.tokens.set(copy, previous);
+    return copy;
+  }
+  n._baseTransform = raw.transform;
+  n._baseOpacity = raw.opacity;
+  if (n._styled !== false)
+    for (const [k, v] of Object.entries(n.style))
+      if (typeof v !== "function" && v != null && v !== "")
+        assignStyle(raw, k, String(v));
   for (const [k, v] of important) assignStyle(raw, k, v);
   const out = {
     color: parent.color || "#17231f",
     fontSize: parent.fontSize || "16",
+    fontWeight: ["strong", "b"].includes(n.localName)
+      ? "bold"
+      : parent.fontWeight || "400",
+    fontStyle: ["em", "i"].includes(n.localName)
+      ? "italic"
+      : parent.fontStyle || "normal",
+    textDecoration: parent.textDecoration || "none",
+    letterSpacing: parent.letterSpacing || "0",
+    textTransform: parent.textTransform || "none",
+    wordBreak: parent.wordBreak || "normal",
+    lineHeight: parent.lineHeight || "normal",
+    whiteSpace: n.localName === "pre" ? "pre" : parent.whiteSpace || "normal",
     textAlign: parent.textAlign || "left",
+    ...(parent.pointerEvents ? { pointerEvents: parent.pointerEvents } : {}),
+    ...(parent.visibility ? { visibility: parent.visibility } : {}),
+    ...(parent.cursor ? { cursor: parent.cursor } : {}),
   };
   for (const k in parent) if (k.startsWith("--")) out[k] = parent[k];
   for (const k in raw) if (k.startsWith("--")) out[k] = raw[k];
   const resolve = (v, depth = 0) =>
     depth >= 12
       ? ""
-      : v.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g, (_, k, f) =>
-          resolve(out[k] ?? f ?? "", depth + 1),
-        );
+      : !v.includes("var(")
+        ? v
+        : v.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g, (_, k, f) =>
+            resolve(out[k] ?? f ?? "", depth + 1),
+          );
   const unit = (v, em) =>
     v.replace(/^(-?[\d.]+)(rem|em|vw|vh)$/, (_, a, u) =>
       String(
@@ -191,7 +393,12 @@ function computed(n, parent = {}) {
     out.fontSize = String(
       Math.min(
         256,
-        Math.max(1, parseFloat(unit(resolve(raw.fontSize), em)) || em),
+        Math.max(
+          1,
+          (resolve(raw.fontSize).endsWith("%")
+            ? (parseFloat(resolve(raw.fontSize)) * em) / 100
+            : parseFloat(unit(resolve(raw.fontSize), em))) || em,
+        ),
       ),
     );
   for (const k in raw)
@@ -201,10 +408,28 @@ function computed(n, parent = {}) {
         if (parent[k] != null) out[k] = parent[k];
       } else out[k] = unit(v, +out.fontSize);
     }
-  for (const k in out)
-    if (/^(calc|min|max|clamp)\(/.test(out[k]))
+  for (const k in raw)
+    if (out[k]?.includes("(") && /^(calc|min|max|clamp)\(/.test(out[k]))
       out[k] = mathValue(out[k], +out.fontSize);
-  motion(n, out);
+  if (out.display === "inline-flex") out.display = "flex";
+  if (out.display === "inline-grid") out.display = "grid";
+  if (out.textDecorationLine) out.textDecoration = out.textDecorationLine;
+  if (raw.lineHeight && /(em|vh|vw)$/.test(resolve(raw.lineHeight)))
+    out.lineHeight += "px";
+  for (const key of ["gridRow", "gridColumn"]) {
+    if (out[key + "Start"] || out[key + "End"])
+      out[key] =
+        (out[key + "Start"] || "auto") + "/" + (out[key + "End"] || "auto");
+  }
+  n._cssMotion = !!(
+    out.transition ||
+    out.transitionProperty ||
+    out.animation ||
+    out.animationName ||
+    important.some(([k]) => k === "transform" || k === "opacity")
+  );
+  if (n._cssMotion || n.moving || n.transitions || n.animations?.length)
+    motion(n, out);
   if (out.border) {
     const m = out.border.match(/^([.\d]+)px solid (.+)$/);
     if (m) {
@@ -212,16 +437,15 @@ function computed(n, parent = {}) {
       out.borderColor ??= m[2];
     }
   }
-  if (out.transform) {
-    for (const m of out.transform.matchAll(/translate([XY])\((-?[.\d]+)px\)/g))
-      out["shift" + m[1]] = m[2];
-    const both = out.transform.match(
-      /translate\((-?[.\d]+)px,\s*(-?[.\d]+)px\)/,
-    );
-    if (both) {
-      out.shiftX = both[1];
-      out.shiftY = both[2];
-    }
+  if (
+    variants &&
+    !n._cssMotion &&
+    !["a", "input", "select", "option", "textarea"].includes(n.localName)
+  ) {
+    const template = { ...out };
+    variants.set(signature, template);
+    stylePass.tokens.set(out, template);
+    stylePass.count++;
   }
   return out;
 }
@@ -344,7 +568,7 @@ function timing(spec, s, p, i) {
 }
 const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 function motion(n, s) {
-  const now = Date.now(),
+  const now = globalThis.nativeNow?.() ?? Date.now(),
     anims = splitList(s.animation || s.animationName || "");
   let active = false;
   const states = (n.animations ??= []);
@@ -453,7 +677,7 @@ function motion(n, s) {
   n.moving = active;
   if (active && !globalThis.motionPending) {
     globalThis.motionPending = true;
-    setTimeout(() => {
+    (globalThis.requestAnimationFrame || setTimeout)(() => {
       globalThis.motionReady = true;
       globalThis.motionPending = false;
     }, 16);

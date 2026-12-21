@@ -13,4 +13,8 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm test
+      - run: npm run test:runtime
+      - run: npm run test:features
+      - run: npm run test:daybook
+      - run: npm run test:motion
       - run: cargo test --release --locked

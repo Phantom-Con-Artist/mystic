@@ -10,8 +10,10 @@
   "type": "module",
   "dependencies": {
     "@vitejs/plugin-vue": "^6.1.2",
+    "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-router-dom": "^6.30.6",
     "vite": "^7.3.8",
     "vue": "^3.5.48"
   },
@@ -22,12 +24,33 @@
     "test": "node test.mjs",
     "gallery": "node build.mjs examples/gallery.tsx && cargo build --release",
     "studio": "node build.mjs examples/studio.tsx && cargo build --release",
-    "test:studio": "npm run studio && node studio.test.mjs"
+    "test:studio": "npm run studio && node studio.test.mjs",
+    "daybook": "node build.mjs examples/daybook.tsx examples/daybook.json && cargo build --release",
+    "test:runtime": "node runtime.test.mjs",
+    "package": "node package-app.mjs",
+    "test:daybook": "npm run package -- examples/daybook.tsx examples/daybook.json && node daybook.test.mjs",
+    "test:features": "node features.test.mjs",
+    "motion": "node build.mjs examples/motion.ts examples/motion.json && cargo build --release --locked",
+    "test:motion": "npm run motion && node motion.test.mjs",
+    "test:incremental": "node incremental.test.mjs",
+    "test:composition": "node build.mjs tests/composition.ts tests/composition.json && cargo build --release --locked && node composition.test.mjs",
+    "test:input": "node build.mjs tests/input.ts && cargo build --release --locked && node input.test.mjs",
+    "test:workload": "node build.mjs tests/workload.ts tests/workload.json && cargo build --release --locked && node workload.test.mjs",
+    "test:native": "node package-app.mjs examples/daybook.tsx examples/daybook.json && node package-app.mjs examples/studio.tsx examples/studio.json && bash tests/native-x11.sh"
   },
   "devDependencies": {
+    "@ungap/structured-clone": "^1.4.0",
+    "css-select": "^5.2.2",
+    "css-what": "^6.2.2",
+    "fake-indexeddb": "6.2.9",
+    "gsap": "^3.15.1",
+    "htmlparser2": "^10.1.0",
+    "lenis": "^1.3.32",
     "postcss": "^8.5.35",
     "postcss-selector-parser": "^7.2.1",
     "prettier": "^3.10.3",
-    "sharp": "^0.35.6"
+    "rrweb-cssom": "^0.8.0",
+    "sharp": "^0.35.6",
+    "ws": "^8.23.4"
   }
 }

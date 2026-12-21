@@ -1,0 +1,53 @@
+#app {
+  background-color: #f5f6f8;
+  color: #162f36;
+}
+header,
+.item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 28px;
+}
+header {
+  height: 64px;
+  background: #152a30;
+  color: #fff;
+}
+input {
+  width: 300px;
+  color: #0b171e;
+  border-radius: 8px;
+}
+section {
+  height: 576px;
+  overflow: auto;
+}
+.item {
+  height: 48px;
+  background: #fff;
+}
+.item:nth-child(even) {
+  background: #f7fafd;
+}
+.item.active {
+  background: #fcefb4;
+}
+.item b {
+  color: #186451;
+  font-size: 14px;
+}
+.item span {
+  font-size: 14px;
+}
+button {
+  width: 95px;
+  padding: 4px;
+  text-align: center;
+  background: #eceff3;
+  border-radius: 6px;
+  font-size: 13px;
+}
+button:hover {
+  background: #abcdd6;
+}

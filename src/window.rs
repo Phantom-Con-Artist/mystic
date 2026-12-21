@@ -1,4 +1,4 @@
-use super::{FontSystem, Renderer, Scene, SwashCache};
+use super::{FontSystem, Renderer, Scene, SwashCache, Tick, Viewport};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -17,8 +17,8 @@ use winit::{
 type User = accesskit_winit::Event;
 #[cfg(not(feature = "accessibility"))]
 type User = ();
-type Tick = Box<dyn Fn(usize, usize, i32, i32, &str) -> (Option<Scene>, u32)>;
 struct Desktop {
+    title: String,
     commands: Rc<RefCell<Vec<String>>>,
     frameless: bool,
     initial: (u32, u32),
@@ -34,26 +34,101 @@ struct Desktop {
     #[cfg(feature = "accessibility")]
     adapter: Option<accesskit_winit::Adapter>,
     view: Option<(Rc<Window>, softbuffer::Surface<Rc<Window>, Rc<Window>>)>,
-    tick: Tick,
+    tick: Box<Tick>,
+    failure: Option<String>,
     fonts: Rc<RefCell<FontSystem>>,
     cache: SwashCache,
     cursor: (i32, i32),
+    pending_move: bool,
+    occluded: bool,
+    ime_enabled: bool,
     scene: Scene,
     renderer: Renderer,
     previous: Vec<softbuffer::Rect>,
     next: Option<Instant>,
 }
 impl Desktop {
+    fn open(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        if self.view.is_some() {
+            return Ok(());
+        }
+        let win = Rc::new(
+            el.create_window(
+                Window::default_attributes()
+                    .with_visible(false)
+                    .with_decorations(!self.frameless)
+                    .with_min_inner_size(LogicalSize::new(
+                        if self.frameless { 650 } else { 240 },
+                        if self.frameless { 480 } else { 180 },
+                    ))
+                    .with_title(&self.title)
+                    .with_inner_size(LogicalSize::new(self.initial.0, self.initial.1)),
+            )
+            .map_err(|e| format!("Create native window: {e}"))?,
+        );
+        #[cfg(feature = "accessibility")]
+        {
+            self.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+                el,
+                &win,
+                self.proxy.clone(),
+            ));
+        }
+        let context = softbuffer::Context::new(win.clone())
+            .map_err(|e| format!("Create display surface: {e}"))?;
+        let surface = softbuffer::Surface::new(&context, win.clone())
+            .map_err(|e| format!("Create display surface: {e}"))?;
+        self.view = Some((win.clone(), surface));
+        self.update("", false);
+        if !self.closing {
+            win.set_visible(true);
+            win.request_redraw();
+        }
+        Ok(())
+    }
+
     fn update(&mut self, key: &str, click: bool) {
         let Some((win, _)) = &self.view else { return };
         let size = win.inner_size().to_logical::<u32>(win.scale_factor());
         let (x, y) = if click { self.cursor } else { (-1, -1) };
-        let (scene, delay) = (self.tick)(size.width as _, size.height as _, x, y, key);
+        if self.closing || size.width == 0 || size.height == 0 {
+            self.next = None;
+            return;
+        }
+        let view = Viewport {
+            width: size.width as usize,
+            height: size.height as usize,
+            scale: win.scale_factor(),
+        };
+        let (scene, delay) = match (self.tick)(view, x, y, key) {
+            Ok(frame) => frame,
+            Err(e) => {
+                self.failure = Some(e);
+                self.closing = true;
+                return;
+            }
+        };
         for cmd in self.commands.borrow_mut().drain(..) {
             match cmd.as_str() {
                 "minimize" => win.set_minimized(true),
                 "maximize" => win.set_maximized(!win.is_maximized()),
                 "close" => self.closing = true,
+                value if value.starts_with("cursor:") => {
+                    use winit::window::CursorIcon;
+                    win.set_cursor(match &value[7..] {
+                        "pointer" => CursorIcon::Pointer,
+                        "text" => CursorIcon::Text,
+                        "grab" => CursorIcon::Grab,
+                        "grabbing" => CursorIcon::Grabbing,
+                        "crosshair" => CursorIcon::Crosshair,
+                        "move" => CursorIcon::Move,
+                        "not-allowed" => CursorIcon::NotAllowed,
+                        "wait" => CursorIcon::Wait,
+                        "ew-resize" => CursorIcon::EwResize,
+                        "ns-resize" => CursorIcon::NsResize,
+                        _ => CursorIcon::Default,
+                    });
+                }
                 "drag" if click => {
                     let now = Instant::now();
                     if self.last_drag.is_some_and(|(t, a, b)| {
@@ -76,30 +151,57 @@ impl Desktop {
         if let Some(scene) = scene {
             self.scene = scene;
             let state = self.semantics.borrow();
-            win.set_ime_allowed(
-                state
-                    .iter()
-                    .any(|s| s.focused && matches!(s.kind.as_str(), "input" | "textarea")),
-            );
+            let editing = state
+                .iter()
+                .any(|s| s.focused && matches!(s.kind.as_str(), "input" | "textarea"));
+            if self.ime_enabled != editing {
+                self.ime_enabled = editing;
+                win.set_ime_allowed(editing);
+            }
+            if editing {
+                if let Some(caret) = self.scene.iter().find(|op| op.id % 32 == 4) {
+                    let [x, y, w, h] = caret.rect;
+                    win.set_ime_cursor_area(
+                        winit::dpi::LogicalPosition::new(x, y),
+                        LogicalSize::new(w.max(1.), h.max(1.)),
+                    );
+                }
+            }
             #[cfg(feature = "accessibility")]
             if let Some(a) = &mut self.adapter {
                 a.update_if_active(|| crate::access::tree(&state, win.scale_factor()))
             }
 
-            win.request_redraw()
+            if !self.occluded {
+                win.request_redraw();
+            }
         }
     }
-    fn present(&mut self) {
+    fn flush_pointer(&mut self) {
+        if std::mem::take(&mut self.pending_move) {
+            self.update("move", true);
+        }
+    }
+    fn present(&mut self) -> Result<(), String> {
         let Some((win, surface)) = &mut self.view else {
-            return;
+            return Ok(());
         };
         let s = win.inner_size();
-        if s.width == 0 || s.height == 0 {
-            return;
+        let (Ok(w), Ok(h)) = (s.width.try_into(), s.height.try_into()) else {
+            return Ok(());
+        };
+        if self.occluded {
+            return Ok(());
+        }
+        if u64::from(s.width) * u64::from(s.height) > 33_554_432 {
+            return Err(format!(
+                "Unsupported window surface {}x{}",
+                s.width, s.height
+            ));
         }
         surface
-            .resize(s.width.try_into().unwrap(), s.height.try_into().unwrap())
-            .unwrap();
+            .resize(w, h)
+            .map_err(|e| format!("Resize window surface: {e}"))?;
         self.renderer.update(
             &self.scene,
             s.width as _,
@@ -108,8 +210,14 @@ impl Desktop {
             &mut self.cache,
             win.scale_factor() as f32,
         );
-        let pix = self.renderer.pix.as_ref().unwrap();
-        let mut frame = surface.buffer_mut().unwrap();
+        let pix = self
+            .renderer
+            .pix
+            .as_ref()
+            .ok_or("Window surface unavailable")?;
+        let mut frame = surface
+            .buffer_mut()
+            .map_err(|e| format!("Obtain window buffer: {e}"))?;
         let damage = &self.renderer.damage;
         let age = frame.age();
         let full = damage.is_empty()
@@ -121,7 +229,9 @@ impl Desktop {
             for (dst, p) in frame.iter_mut().zip(pix.data().chunks_exact(4)) {
                 *dst = u32::from_be_bytes([0, p[0], p[1], p[2]])
             }
-            frame.present().unwrap();
+            frame
+                .present()
+                .map_err(|e| format!("Present window buffer: {e}"))?;
         } else {
             for rect in damage
                 .iter()
@@ -141,9 +251,12 @@ impl Desktop {
                     }
                 }
             }
-            frame.present_with_damage(damage).unwrap()
+            frame
+                .present_with_damage(damage)
+                .map_err(|e| format!("Present window damage: {e}"))?;
         }
         self.previous.clone_from(damage);
+        Ok(())
     }
 }
 impl ApplicationHandler<User> for Desktop {
@@ -171,44 +284,23 @@ impl ApplicationHandler<User> for Desktop {
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.view.is_some() {
-            return;
+        if let Err(e) = self.open(el) {
+            self.failure = Some(e);
+            el.exit();
         }
-        let win = Rc::new(
-            el.create_window(
-                Window::default_attributes()
-                    .with_visible(false)
-                    .with_decorations(!self.frameless)
-                    .with_min_inner_size(LogicalSize::new(
-                        if self.frameless { 650 } else { 240 },
-                        if self.frameless { 480 } else { 180 },
-                    ))
-                    .with_title("Mystic")
-                    .with_inner_size(LogicalSize::new(self.initial.0, self.initial.1)),
-            )
-            .unwrap(),
-        );
-        #[cfg(feature = "accessibility")]
-        {
-            self.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
-                el,
-                &win,
-                self.proxy.clone(),
-            ));
-        }
-        win.set_visible(true);
-        let context = softbuffer::Context::new(win.clone()).unwrap();
-        let surface = softbuffer::Surface::new(&context, win.clone()).unwrap();
-        self.view = Some((win, surface));
-        self.update("", false)
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.flush_pointer();
         if self.closing {
             el.exit();
             return;
         }
         if self.next.is_some_and(|t| t <= Instant::now()) {
             self.update("", false)
+        }
+        if self.closing {
+            el.exit();
+            return;
         }
         el.set_control_flow(
             self.next
@@ -217,6 +309,11 @@ impl ApplicationHandler<User> for Desktop {
         )
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // Keep the most recent pointer position in a burst but never reorder
+        // it across a press, release or wheel event.
+        if !matches!(event, WindowEvent::CursorMoved { .. }) {
+            self.flush_pointer();
+        }
         let Some((win, _)) = &self.view else { return };
         #[cfg(feature = "accessibility")]
         if let Some(a) = &mut self.adapter {
@@ -228,19 +325,39 @@ impl ApplicationHandler<User> for Desktop {
                 self.ctrl = m.state().control_key() || m.state().super_key()
             }
             WindowEvent::Ime(winit::event::Ime::Commit(s)) => {
-                self.update(&format!("text:{s}"), false)
+                self.update(&format!("commit:{s}"), false)
+            }
+            WindowEvent::Ime(winit::event::Ime::Preedit(s, _)) => {
+                self.update(&format!("preedit:{s}"), false)
+            }
+            WindowEvent::Ime(winit::event::Ime::Disabled) => self.update("commit:", false),
+            WindowEvent::Occluded(value) => {
+                self.occluded = value;
+                if !value {
+                    win.request_redraw();
+                }
+                self.update(if value { "hidden" } else { "visible" }, false)
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let d = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, v) => -v * 38.,
+                let (mut x, mut y) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(u, v) => (-u * 38., -v * 38.),
                     winit::event::MouseScrollDelta::PixelDelta(p) => {
-                        -p.to_logical::<f32>(win.scale_factor()).y
+                        let delta = p.to_logical::<f32>(win.scale_factor());
+                        (-delta.x, -delta.y)
                     }
                 };
-                self.update(&format!("wheel:{d}"), true)
+                if self.shift && x == 0. {
+                    std::mem::swap(&mut x, &mut y);
+                }
+                self.update(&format!("wheel:{y},{x}"), true)
             }
-            WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::RedrawRequested => self.present(),
+            WindowEvent::CloseRequested => self.update("close-request", false),
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.present() {
+                    self.failure = Some(error);
+                    el.exit();
+                }
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 win.request_redraw();
                 let maximized = win.is_maximized();
@@ -253,7 +370,7 @@ impl ApplicationHandler<User> for Desktop {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = position.to_logical::<i32>(win.scale_factor()).into();
-                self.update("move", true)
+                self.pending_move = true;
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor = (-1, -1);
@@ -263,8 +380,14 @@ impl ApplicationHandler<User> for Desktop {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
+            } => self.update("release", true),
+            WindowEvent::Focused(active) => {
+                if !active {
+                    self.ctrl = false;
+                    self.shift = false;
+                }
+                self.update(if active { "windowfocus" } else { "windowblur" }, false)
             }
-            | WindowEvent::Focused(false) => self.update("release", false),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -291,6 +414,15 @@ impl ApplicationHandler<User> for Desktop {
                     }
                 }
                 self.update(if self.shift { "extend" } else { "" }, true)
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                let name = match &event.logical_key {
+                    Key::Character(ch) => ch.to_string(),
+                    Key::Named(NamedKey::Space) => " ".to_string(),
+                    Key::Named(k) => format!("{k:?}"),
+                    _ => return,
+                };
+                self.update(&format!("keyup:{name}"), false);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if self.ctrl {
@@ -354,15 +486,19 @@ impl ApplicationHandler<User> for Desktop {
     }
 }
 pub fn run(
-    tick: impl Fn(usize, usize, i32, i32, &str) -> (Option<Scene>, u32) + 'static,
+    tick: Box<Tick>,
     fonts: Rc<RefCell<FontSystem>>,
     semantics: crate::Semantics,
     commands: Rc<RefCell<Vec<String>>>,
     frameless: bool,
     initial: (u32, u32),
-) {
-    let el = EventLoop::<User>::with_user_event().build().unwrap();
+    title: String,
+) -> Result<(), String> {
+    let el = EventLoop::<User>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut app = Desktop {
+        title,
         commands,
         frameless,
         initial,
@@ -376,7 +512,8 @@ pub fn run(
         proxy: el.create_proxy(),
         #[cfg(feature = "accessibility")]
         adapter: None,
-        tick: Box::new(tick),
+        tick,
+        failure: None,
         view: None,
         cache: SwashCache::new(),
         fonts,
@@ -384,7 +521,14 @@ pub fn run(
         renderer: Renderer::default(),
         previous: vec![],
         cursor: (-1, -1),
+        pending_move: false,
+        occluded: false,
+        ime_enabled: false,
         next: None,
     };
-    el.run_app(&mut app).unwrap()
+    el.run_app(&mut app).map_err(|e| e.to_string())?;
+    if let Some(error) = app.failure {
+        return Err(error);
+    }
+    Ok(())
 }

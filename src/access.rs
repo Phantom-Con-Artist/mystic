@@ -11,6 +11,11 @@ pub fn tree(items: &[crate::layout::Semantic], scale: f64) -> TreeUpdate {
             "input" => Role::TextInput,
             "textarea" => Role::MultilineTextInput,
             "button" => Role::Button,
+            "a" => Role::Link,
+            "checkbox" => Role::CheckBox,
+            "select" => Role::ComboBox,
+            "range" => Role::Slider,
+            "radio" => Role::RadioButton,
             "img" => Role::Image,
             _ => Role::Label,
         };
@@ -27,17 +32,33 @@ pub fn tree(items: &[crate::layout::Semantic], scale: f64) -> TreeUpdate {
         } else {
             n.set_label(item.label.clone())
         }
-        if matches!(role, Role::TextInput | Role::MultilineTextInput) {
+        if matches!(
+            role,
+            Role::TextInput | Role::MultilineTextInput | Role::ComboBox | Role::Slider
+        ) {
             n.set_value(item.value.clone())
+        }
+        if matches!(role, Role::CheckBox | Role::RadioButton) {
+            n.set_toggled(accesskit::Toggled::from(item.value == "on"));
         }
         if item.disabled {
             n.set_disabled()
         } else if matches!(
             role,
-            Role::Button | Role::TextInput | Role::MultilineTextInput
+            Role::Link
+                | Role::ComboBox
+                | Role::Slider
+                | Role::CheckBox
+                | Role::RadioButton
+                | Role::Button
+                | Role::TextInput
+                | Role::MultilineTextInput
         ) {
             n.add_action(Action::Focus);
-            if role == Role::Button {
+            if matches!(
+                role,
+                Role::Button | Role::ComboBox | Role::Link | Role::CheckBox | Role::RadioButton
+            ) {
                 n.add_action(Action::Click)
             }
         }
