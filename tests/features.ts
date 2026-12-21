@@ -46,6 +46,7 @@ async function network() {
   const response = await fetch("/echo", { method: "POST", body: data });
   const result = await (await response.blob()).arrayBuffer();
   assert(new Uint8Array(result).join() === "0,128,255", "HTTP binary");
+  console.log("HTTP binary passed");
   let blocked = false;
   try {
     new WebSocket("ws://localhost:1/blocked");
@@ -57,6 +58,7 @@ async function network() {
     const ws = new WebSocket(location.href.replace("http", "ws"));
     ws.binaryType = "arraybuffer";
     ws.onopen = () => {
+      console.log("WebSocket open");
       ws.send("hello");
       ws.send(data);
     };
@@ -65,7 +67,10 @@ async function network() {
       messages.push(
         typeof e.data === "string" ? e.data : new Uint8Array(e.data).join(),
       );
-      if (messages.length === 2) ws.close(1000, "done");
+      if (messages.length === 2) {
+        console.log("WebSocket echoes received");
+        ws.close(1000, "done");
+      }
     };
     ws.onerror = () => reject(Error("socket error"));
     ws.onclose = (e) => {

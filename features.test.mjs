@@ -47,8 +47,9 @@ try {
       { env: { ...process.env, MYSTIC_DATA_DIR: dir } },
     );
     console.log(stdout.slice(0, 550));
-    assert.ok(stdout.includes("DATABASE " + state));
-    assert.ok(stdout.includes("NETWORK passed"));
+    assert.doesNotMatch(stdout, /^FAIL /m, stdout);
+    assert.ok(stdout.includes("DATABASE " + state), stdout);
+    assert.ok(stdout.includes("NETWORK passed"), stdout);
     assert.ok(stdout.includes("CANVAS passed"));
     assert.ok(stdout.includes("GRID 204 50"));
     assert.ok(stdout.includes("FORMS passed"));
